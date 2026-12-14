@@ -6,7 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import shutil
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import joblib
@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 import sklearn
 
+# Generate the Power BI explanation table from the exact scores and inputs in this run.
+from explain import write_shap_values
 from transform import (
     ENTITY_KEYS, REDUCED_FEATURE_COLS, SAA_ENTITY_KEYS, SAA_REQUIRED_COLUMNS,
     SAA_NUMERIC_COLUMNS, check_columns, clean_abn, clean_identifier,
@@ -190,21 +192,26 @@ def create_prediction_run(project_root, edition, model_path=None, raw_dir=None, 
         "warnings": int(predictions["warning"].sum()), "saa_detail": detail_info,
     }
 
-    # Save five files in a new folder. Existing run folders are untouched.
-    # Metadata is written last, so later scripts can identify completed runs.
+    # Stage the archive beside the runs folder so a Power BI refresh sees only finished runs.
     destination = project_root / "outputs" / "prediction_runs" / run_id
-    destination.mkdir(parents=True, exist_ok=False)
-    try:
-        write_csv(predictions, destination / "predictions.csv")
-        scored.to_parquet(destination / "scored_snapshot.parquet", index=False)
-        write_csv(detail, destination / "saa_detail.csv")
-        write_json(destination / "specification.json", specification)
-        write_json(destination / "run_metadata.json", metadata)
-    except BaseException:
-        shutil.rmtree(destination)
-        raise
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent.parent) as temporary:
+        staged = Path(temporary) / run_id
+        staged.mkdir()
+        write_csv(predictions, staged / "predictions.csv")
+        scored.to_parquet(staged / "scored_snapshot.parquet", index=False)
+        write_csv(detail, staged / "saa_detail.csv")
+        write_json(staged / "specification.json", specification)
+
+        # Explain the archived scores with the fitted model in memory, then publish all six files together.
+        write_shap_values(staged, model, metadata)
+        write_json(staged / "run_metadata.json", metadata)
+        staged.rename(destination)
+
+    # Report where the completed archive and its Power BI export can be opened.
     print(f"Saved run {run_id}: {len(predictions):,} modelling rows, origin {origin.date()}.")
     print(f"Folder: {destination}")
+    print(f"Power BI: {destination / 'shap_values.parquet'}")
     if detail_info["status"] == "not_supplied":
         print("Raw SAA detail was not supplied; saa_detail.csv contains column headers only.")
     return destination

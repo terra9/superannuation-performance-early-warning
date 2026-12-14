@@ -14,6 +14,7 @@ The selected model estimates whether an option's **compounded return over the ne
 | Model comparison and selection | Completed; Reduced 29 Random Forest selected, with Full 33 retained as the reference |
 | Reserved final-test evaluation | Completed after selecting the feature set and threshold |
 | Edition-based ETL and prediction archives | Implemented |
+| Per-prediction SHAP data for Power BI | Exported with every new prediction run |
 | Prediction drift, input drift and outcome monitoring | Implemented in monitor.py |
 | Versioned model download and clean-environment release verification | Pending |
 | Consolidated Power BI export and dashboard | Planned |
@@ -130,6 +131,7 @@ The test period performed better than pooled validation, but performance varies 
 | `etl.py` | Command-line entry point for the selected raw edition and prepared-data export |
 | `transform.py` | Reusable validation, transformation, target and feature functions |
 | `predict.py` | Load the fitted model, score the latest origin quarter and archive the run |
+| `explain.py` | Verify each archived probability and export feature contributions for Power BI |
 | `monitor.py` | Inspect drift and evaluate archived scores against later outcomes |
 | `data/raw/apra/<edition>/` | Original CSVs for one downloaded APRA edition |
 | `data/processed/hist_model_mysuper_features_<edition>.parquet` | Full prepared history for that edition |
@@ -221,6 +223,13 @@ python predict.py --edition 2026-06 --model models/another_version/model.joblib
 
 The script scores only the latest origin quarter in the prepared dataset. It retains product/menu representations, applies the saved feature order and threshold, and creates a new run folder on every execution.
 
+Each new run includes `shap_values.parquet`. To add or regenerate that file for an existing run, pass its folder name to `explain.py`. If the original fitted model has moved, supply its current path with `--model`. The export checks the model fingerprint against the archive.
+
+```powershell
+# Generate the Power BI data for the March run used in the SHAP notebook.
+python explain.py --run-id 20261028T091201415233Z_d9216fbd
+```
+
 ### 3. Monitor predictions and evaluate available outcomes
 
 ```powershell
@@ -242,6 +251,7 @@ Each prediction run is saved under `outputs/prediction_runs/<run_id>/`.
 | `predictions.csv` | Probabilities, warnings, original identifiers, available descriptive fields and forecast dates |
 | `run_metadata.json` | Run timestamp, data edition, model version, threshold and counts |
 | `scored_snapshot.parquet` | Exact 29 scored inputs and their original modelling keys |
+| `shap_values.parquet` | One baseline and 29 signed feature contributions per prediction |
 | `saa_detail.csv` | Available raw SAA components for the scored options and quarter |
 | `specification.json` | Saved model specification |
 
@@ -252,6 +262,18 @@ SAA detail is read from the matching raw edition folder. If that folder is absen
 For an origin of **2026 Q1**, the forecast covers **2026 Q2 to 2027 Q1**. It concerns the compounded return over that entire future window, rather than the return in the final quarter alone.
 
 `period_end_date` is the observation quarter. `prediction_generated_at_utc` records the actual issue time. Being present in the latest reporting quarter does not necessarily mean an option is open to new members.
+
+## Use the SHAP export in Power BI
+
+In Power BI Desktop, use **Get data → Folder** on `outputs/prediction_runs`. Choose **Transform Data**, filter `Name` to `shap_values.parquet`, then combine the files. Refresh to pick up new runs. Use a `run_id` slicer to choose the intended run when an edition has been scored several times. [Power Query folder connector](https://learn.microsoft.com/en-us/power-query/connectors/folder)
+
+| Visual | Fields and filters |
+| --- | --- |
+| Feature importance | Use a bar chart with `feature` on the category axis and **Average of `abs_shap_pp`** as its value. Filter the visual to `row_type = feature` and sort descending. |
+| Feature dependence | Filter the scatter to `row_type = feature` and select a single `feature` in a slicer. Use `feature_value` on X, `shap_pp` on Y and `prediction_id` in **Values** for one point per prediction. Add a zero line. Allocation inputs are fractions, so format the X-axis measure as a percentage for the allocation charts. [Scatter chart setup](https://learn.microsoft.com/en-us/power-bi/visuals/power-bi-visualization-scatter) |
+| Individual waterfall | Single-select a `prediction_id`. Use `waterfall_step` as **Category** and **Sum of `waterfall_value_pp`** on Y. Sort by category ascending. The initial `00 Baseline` is followed by the features in descending order of absolute contribution. Power BI's total shows the predicted probability on a 0–100 scale. [Waterfall chart setup](https://learn.microsoft.com/en-us/power-bi/visuals/power-bi-visualization-waterfall-charts) |
+
+Use **Edit interactions** so the feature slicer controls the scatter and the individual prediction slicer controls the waterfall. The export includes the fund, product, menu, option and quarter for finding a prediction. Format `predicted_probability`, `baseline_probability` and `threshold` as percentages and use a single value for a selected prediction. The `_pp` fields are already multiplied by 100. The scatter shows observations with a numeric X value. Observations with a missing input still contribute to feature importance and waterfalls.
 
 ## Monitoring reports
 
@@ -293,4 +315,4 @@ Distribution-review flags use project-specific heuristic cutoffs. A flag is a pr
 - Consolidate prediction, monitoring and descriptive/SAA tables for Power BI.
 - Build dashboard views for current warnings, historical outcomes, drift and label coverage.
 
-Power BI export and dashboard functionality are planned and are not implemented by the commands documented above.
+The SHAP export is available for individual prediction runs. The consolidated monitoring dashboard is planned.
